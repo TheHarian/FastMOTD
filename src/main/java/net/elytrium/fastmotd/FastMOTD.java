@@ -33,7 +33,6 @@ import com.velocitypowered.proxy.connection.MinecraftConnection;
 import com.velocitypowered.proxy.network.ConnectionManager;
 import com.velocitypowered.proxy.network.ServerChannelInitializerHolder;
 import com.velocitypowered.proxy.protocol.StateRegistry;
-import com.velocitypowered.proxy.protocol.packet.DisconnectPacket;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
@@ -44,8 +43,6 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import java.lang.reflect.Field;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,13 +50,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import net.elytrium.commons.utils.reflection.ReflectionException;
 import net.elytrium.commons.utils.updates.UpdatesChecker;
-import net.elytrium.fastmotd.command.MaintenanceCommand;
 import net.elytrium.fastmotd.command.ReloadCommand;
 import net.elytrium.fastmotd.injection.ServerChannelInitializerHook;
 import net.elytrium.fastmotd.listener.CompatPingListener;
@@ -69,7 +63,6 @@ import net.elytrium.fastprepare.PreparedPacket;
 import net.elytrium.fastprepare.PreparedPacketFactory;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.ComponentSerializer;
-import org.bstats.velocity.Metrics;
 import org.slf4j.Logger;
 
 @Plugin(
@@ -89,18 +82,12 @@ public class FastMOTD {
 
   private final Logger logger;
   private final VelocityServer server;
-  private final Metrics.Factory metricsFactory;
   private final Path configPath;
   private final List<MOTDGenerator> motdGenerators = new ArrayList<>();
-  private final List<MOTDGenerator> maintenanceMOTDGenerators = new ArrayList<>();
   private final Int2IntMap protocolPointers = new Int2IntOpenHashMap();
-  private final Int2IntMap maintenanceProtocolPointers = new Int2IntOpenHashMap();
   private final Map<String, MOTDGenerator> domainMOTD = new HashMap<>();
-  private final Map<String, MOTDGenerator> domainMaintenanceMOTD = new HashMap<>();
   private PreparedPacketFactory preparedPacketFactory;
   private ScheduledTask updater;
-  private PreparedPacket kickReason;
-  private Set<InetAddress> kickWhitelist;
 
   static {
     try {
@@ -115,10 +102,9 @@ public class FastMOTD {
   }
 
   @Inject
-  public FastMOTD(Logger logger, ProxyServer server, Metrics.Factory metricsFactory, @DataDirectory Path dataDirectory) {
+  public FastMOTD(Logger logger, ProxyServer server, @DataDirectory Path dataDirectory) {
     this.logger = logger;
     this.server = (VelocityServer) server;
-    this.metricsFactory = metricsFactory;
     this.configPath = dataDirectory.resolve("config.yml");
   }
 
@@ -153,7 +139,6 @@ public class FastMOTD {
         }
       }).schedule();
     }
-    this.metricsFactory.make(this, 15640);
 
     ComponentSerializer<Component, Component, String> serializer = Settings.IMP.SERIALIZER.getSerializer();
     if (serializer == null) {
@@ -162,25 +147,16 @@ public class FastMOTD {
     }
 
     this.motdGenerators.forEach(MOTDGenerator::dispose);
-    this.maintenanceMOTDGenerators.forEach(MOTDGenerator::dispose);
     this.domainMOTD.values().forEach(MOTDGenerator::dispose);
-    this.domainMaintenanceMOTD.values().forEach(MOTDGenerator::dispose);
 
     this.protocolPointers.clear();
     this.motdGenerators.clear();
     this.domainMOTD.clear();
 
-    this.maintenanceProtocolPointers.clear();
-    this.maintenanceMOTDGenerators.clear();
-    this.domainMaintenanceMOTD.clear();
-
     CommandManager commandManager = this.server.getCommandManager();
     commandManager.unregister("fastmotdreload");
-    commandManager.unregister("maintenance");
 
     commandManager.register("fastmotdreload", new ReloadCommand(this));
-    commandManager.register("maintenance",
-        new MaintenanceCommand(this, serializer.deserialize(Settings.IMP.MAINTENANCE.COMMAND.USAGE)));
 
     EventManager eventManager = this.server.getEventManager();
     eventManager.unregisterListeners(this);
@@ -194,34 +170,10 @@ public class FastMOTD {
       this.updater.cancel();
     }
 
-    if (this.kickReason != null) {
-      this.kickReason.release();
-    }
-
-    Component kickReasonComponent = serializer.deserialize(Settings.IMP.MAINTENANCE.KICK_MESSAGE.replace("{NL}", "\n"));
-    this.kickReason = this.preparedPacketFactory
-        .createPreparedPacket(ProtocolVersion.MINIMUM_VERSION, ProtocolVersion.MAXIMUM_VERSION)
-        .prepare(version -> DisconnectPacket.create(kickReasonComponent, version, StateRegistry.LOGIN))
-        .build();
-
-    this.kickWhitelist = Settings.IMP.MAINTENANCE.KICK_WHITELIST.stream().map((String host) -> {
-      try {
-        return InetAddress.getByName(host);
-      } catch (UnknownHostException e) {
-        throw new IllegalArgumentException(e);
-      }
-    }).collect(Collectors.toSet());
-
     this.generateMOTDGenerators(serializer, Settings.IMP.MAIN.VERSION_NAME, Settings.IMP.MAIN.DESCRIPTIONS,
             Settings.IMP.MAIN.FAVICONS, Settings.IMP.MAIN.INFORMATION, this.motdGenerators, this.protocolPointers,
             Settings.IMP.MAIN.VERSIONS.DESCRIPTIONS, Settings.IMP.MAIN.VERSIONS.FAVICONS, Settings.IMP.MAIN.VERSIONS.INFORMATION,
             Settings.IMP.MAIN.DOMAINS, this.domainMOTD);
-
-    this.generateMOTDGenerators(serializer, Settings.IMP.MAINTENANCE.VERSION_NAME, Settings.IMP.MAINTENANCE.DESCRIPTIONS,
-            Settings.IMP.MAINTENANCE.FAVICONS, Settings.IMP.MAINTENANCE.INFORMATION, this.maintenanceMOTDGenerators,
-            this.maintenanceProtocolPointers, Settings.IMP.MAINTENANCE.VERSIONS.DESCRIPTIONS,
-            Settings.IMP.MAINTENANCE.VERSIONS.FAVICONS, Settings.IMP.MAINTENANCE.VERSIONS.INFORMATION,
-            Settings.IMP.MAINTENANCE.DOMAINS, this.domainMaintenanceMOTD);
 
     this.updater = this.server.getScheduler()
         .buildTask(this, this::updateMOTD)
@@ -315,22 +267,6 @@ public class FastMOTD {
     for (MOTDGenerator generator : this.domainMOTD.values()) {
       generator.update(max, online);
     }
-
-    if (Settings.IMP.MAINTENANCE.OVERRIDE_MAX_ONLINE != -1) {
-      max = Settings.IMP.MAINTENANCE.OVERRIDE_MAX_ONLINE;
-    }
-
-    if (Settings.IMP.MAINTENANCE.OVERRIDE_ONLINE != -1) {
-      online = Settings.IMP.MAINTENANCE.OVERRIDE_ONLINE;
-    }
-
-    for (MOTDGenerator generator : this.maintenanceMOTDGenerators) {
-      generator.update(max, online);
-    }
-
-    for (MOTDGenerator generator : this.domainMaintenanceMOTD.values()) {
-      generator.update(max, online);
-    }
   }
 
   private int getOnline() {
@@ -350,35 +286,19 @@ public class FastMOTD {
   }
 
   public ByteBuf getNext(ProtocolVersion version, String serverAddress) {
-    if (Settings.IMP.MAINTENANCE.MAINTENANCE_ENABLED) {
-      return this.domainMaintenanceMOTD.getOrDefault(serverAddress, this.maintenanceMOTDGenerators.get(
-              this.maintenanceProtocolPointers.getOrDefault(version.getProtocol(), 0)))
-              .getNext(version, !Settings.IMP.MAINTENANCE.SHOW_VERSION);
-    } else {
-      return this.domainMOTD.getOrDefault(serverAddress, this.motdGenerators.get(
-              this.protocolPointers.getOrDefault(version.getProtocol(), 0)))
-              .getNext(version, true);
-    }
+    return this.domainMOTD.getOrDefault(serverAddress, this.motdGenerators.get(
+            this.protocolPointers.getOrDefault(version.getProtocol(), 0)))
+            .getNext(version, true);
   }
 
   public ServerPing getNextCompat(ProtocolVersion version, String serverAddress) {
-    if (Settings.IMP.MAINTENANCE.MAINTENANCE_ENABLED) {
-      return this.domainMaintenanceMOTD.getOrDefault(serverAddress, this.maintenanceMOTDGenerators.get(
-              this.maintenanceProtocolPointers.getOrDefault(version.getProtocol(), 0)))
-              .getNextCompat(version, !Settings.IMP.MAINTENANCE.SHOW_VERSION);
-    } else {
-      return this.domainMOTD.getOrDefault(serverAddress, this.motdGenerators.get(
-              this.protocolPointers.getOrDefault(version.getProtocol(), 0)))
-              .getNextCompat(version, true);
-    }
+    return this.domainMOTD.getOrDefault(serverAddress, this.motdGenerators.get(
+            this.protocolPointers.getOrDefault(version.getProtocol(), 0)))
+            .getNextCompat(version, true);
   }
 
   public void inject(MinecraftConnection connection, ChannelPipeline pipeline) {
     this.preparedPacketFactory.inject(false, connection, pipeline);
-  }
-
-  public boolean checkKickWhitelist(InetAddress inetAddress) {
-    return this.kickWhitelist.contains(inetAddress);
   }
 
   public VelocityServer getServer() {
@@ -387,10 +307,6 @@ public class FastMOTD {
 
   public Logger getLogger() {
     return this.logger;
-  }
-
-  public PreparedPacket getKickReason() {
-    return this.kickReason;
   }
 
   public Path getConfigPath() {

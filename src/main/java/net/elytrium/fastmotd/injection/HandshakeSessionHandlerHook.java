@@ -36,7 +36,6 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelPipeline;
-import java.net.InetSocketAddress;
 import net.elytrium.fastmotd.FastMOTD;
 import net.elytrium.fastmotd.Settings;
 
@@ -158,13 +157,6 @@ public class HandshakeSessionHandlerHook extends HandshakeSessionHandler {
         this.plugin.getLogger().info("{} is pinging the server with version {}", this.connection.getRemoteAddress(), this.protocolVersion);
       }
       return true;
-    } else if (handshake.getNextStatus() == StateRegistry.LOGIN_ID
-        && Settings.IMP.MAINTENANCE.MAINTENANCE_ENABLED && Settings.IMP.MAINTENANCE.SHOULD_KICK_ON_JOIN
-        && !this.plugin.checkKickWhitelist(((InetSocketAddress) this.connection.getRemoteAddress()).getAddress())) {
-      this.connection.setProtocolVersion(handshake.getProtocolVersion());
-      this.channel.pipeline().remove(Connections.FRAME_ENCODER);
-      this.plugin.inject(this.connection, this.channel.pipeline());
-      this.connection.closeWith(this.plugin.getKickReason());
     }
 
     return this.original.handle(handshake);
@@ -174,10 +166,6 @@ public class HandshakeSessionHandlerHook extends HandshakeSessionHandler {
   public void handleGeneric(MinecraftPacket packet) {
     if (packet instanceof StatusPingPacket) {
       this.switchState(State.PING, State.DONE);
-      if (Settings.IMP.MAINTENANCE.MAINTENANCE_ENABLED) {
-        this.connection.close();
-        return;
-      }
 
       ByteBuf buf = Unpooled.directBuffer(11);
       buf.writeByte(9);

@@ -47,8 +47,6 @@ dependencies {
 
     compileOnly("io.netty:netty-codec:4.2.10.Final")
     compileOnly("io.netty:netty-handler:4.2.10.Final")
-
-    implementation("org.bstats:bstats-velocity:3.2.1")
 }
 
 shadowJar {
@@ -101,7 +99,6 @@ shadowJar {
     exclude("it/unimi/dsi/fastutil/ints/*Priority*")
     exclude("it/unimi/dsi/fastutil/ints/*BigList*")
 
-    relocate("org.bstats", "net.elytrium.fastmotd.thirdparty.org.bstats")
     relocate("net.elytrium.fastprepare", "net.elytrium.fastmotd.thirdparty.fastprepare")
     relocate("net.elytrium.commons", "net.elytrium.fastmotd.thirdparty.commons")
     relocate("net.elytrium.serializer", "net.elytrium.fastmotd.thirdparty.serializer")
